@@ -8,6 +8,7 @@ let secret = location.hash.slice(1);
 let relay, automatic, routeLabel, paired, busy=false, callback;
 history.replaceState(null, "", location.pathname);
 let endpoint = location.origin, connecting = false;
+let managing=false, resuming=false;
 const installed = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
 $("install").hidden = !!installed;
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {
@@ -23,6 +24,8 @@ function allowed(origin) {
 /** 配对与连接期间锁定输入，避免不同邀请的答复发送到错误地址。 */
 function lock(value) {
     $("read").disabled = $("forget").disabled = value;
+    $("assistant-preview").disabled=value;
+    $("assistant-first").disabled=value;
     $("link").disabled = value;
 }
 
@@ -130,6 +133,7 @@ function setup() {
         statusLine.textContent = "请扫描家里电脑上的天窗测试二维码。";
     } else {
         start.disabled = false;
+        $("assistant-mode").hidden=false;
         statusLine.textContent = "请确认电脑上显示的云手机名称，再连接。邀请两分钟内有效。";
         if (automatic) {
             statusLine.textContent="优先直连。失败后尝试一次加密中转，会产生云端流量费。";
@@ -175,7 +179,7 @@ function send(action, point) {
 
 /** 用视频真实边界换算横竖屏落点，并在手指移出边缘后继续追踪抬起。 */
 function touch(event) {
-    if (!ticks || $("live").hidden || channel?.readyState !== "open") return;
+    if (!ticks || managing || resuming || $("live").hidden || channel?.readyState !== "open") return;
     const action = {pointerdown:0,pointerup:1,pointermove:2,pointercancel:3,lostpointercapture:3}[event.type];
     let point = touches.get(event.pointerId);
     if (action === 0) {
@@ -201,6 +205,8 @@ function touch(event) {
 function finish(text, fallback=false) {
     const pc = peer;
     peer = null;
+    managing=resuming=false;
+    window.SkylightAssistant.detach();
     clearTimeout(timer);
     for (const p of touches.values()) send(3, p);
     touches.clear();
@@ -262,6 +268,11 @@ async function quality(pc, fps) {
 /** 用浏览器实际交付给合成器的帧更新计数，卡住时不沿用之前的 FPS。 */
 function display(now) {
     if (!peer || !video.videoWidth) return;
+    if (managing) {
+        callback=video.requestVideoFrameCallback(display);
+        return;
+    }
+    resuming=false;
     if (ticks === 0) {
         clearTimeout(timer);
         $("home").hidden = true;
@@ -288,7 +299,19 @@ function candidateMode(sdp) {
     return (!relay || candidates.length > 0) && candidates.every(line => / typ relay\b/i.test(line) === relay);
 }
 
-/** 通过一次性加密邀请建立 H.264 和触控连接。中转密钥只存在于已解密的本次邀请内。 */
+/** 答复与拒绝都经过同一次配对认证，及时释放被领走的邀请。 */
+async function postReply(key,opts,text,pc) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = await crypto.subtle.encrypt({name:"AES-GCM", iv,
+        additionalData:enc.encode("skylight-answer-v1")}, key, enc.encode(text));
+    const body = new Uint8Array(12 + cipher.byteLength);
+    body.set(iv);
+    body.set(new Uint8Array(cipher), 12);
+    if (peer !== pc) return;
+    if (!(await fetch(endpoint+"/answer", {...opts, method:"POST", body})).ok) throw new Error();
+}
+
+/** 通过一次性加密邀请建立 H.264 和触控连接。只选助手时，电脑未授权则不发起视频连接。 */
 async function connect() {
     if (connecting || !navigator.onLine || !allowed(endpoint)) return;
     connecting=true;
@@ -309,18 +332,45 @@ async function connect() {
         const offer = new Uint8Array(await res.arrayBuffer());
         const dec = await crypto.subtle.decrypt({name:"AES-GCM", iv:offer.slice(0,12),
             additionalData:enc.encode("skylight-offer-v1")}, key, offer.slice(12));
-        const {sdp,stun,turn,binding} = JSON.parse(new TextDecoder().decode(dec));
+        const {sdp,stun,turn,binding,assistant} = JSON.parse(new TextDecoder().decode(dec));
         if (document.hidden) throw new Error();
         if (!candidateMode(sdp) || Boolean(turn) !== relay ||
             (stun && !/^stun:[a-zA-Z0-9.-]+:\d{1,5}$/.test(stun))) throw new Error();
         if (relay && (stun || !/^turn:[0-9.]+:9443\?transport=udp$/.test(turn.urls) ||
             turn.username !== "skylight" || !/^[a-f0-9]{64}$/.test(turn.credential))) throw new Error();
         if (binding) await remember(binding);
+        const panelFirst=$("assistant-first").checked;
+        if(panelFirst && assistant!==true) {
+            await postReply(key,opts,"decline-assistant-v1",peer);
+            finish("本次邀请没有助手权限。取消勾选后可重新连接画面，或请电脑端开启助手权限。");
+            return;
+        }
         if (document.hidden) throw new Error();
         const pc = peer = new RTCPeerConnection({iceServers:relay ? [turn] : stun ? [{urls:stun}] : [],
             iceTransportPolicy:relay ? "relay" : "all", bundlePolicy:"max-bundle"});
         timer = setTimeout(() => finish(routeLabel + "超时，请检查当前网络。",pc.connectionState!=="connected"), 26000);
         pc.ondatachannel = e => {
+            if (peer !== pc) return e.channel.close();
+            if (assistant===true && e.channel.label==="assistant-v1") {
+                // 助手页只维护管理通道。恢复观看时重新等待首个新画面再开启触控。
+                window.SkylightAssistant.attach(e.channel,()=>{
+                    managing=true;
+                    for(const p of touches.values()) send(3,p);
+                    touches.clear();
+                    clearTimeout(timer);
+                },()=>{
+                    managing=false;
+                    resuming=true;
+                    lastFrame=ticks;
+                    lastTime=performance.now();
+                    previousRtp=null;
+                    $("stats").textContent="正在恢复画面…";
+                    clearTimeout(timer);
+                    timer=setTimeout(()=>finish("恢复画面超时，请重新连接。"),12000);
+                },()=>{ if(peer===pc) finish("助手通道已关闭，请重新连接。"); },panelFirst,
+                ()=>{ if(peer===pc) finish("已断开。已确认的助手开关保留在电脑端。"); });
+                return;
+            }
             if (e.channel.label !== "touch" || channel) return e.channel.close();
             channel = e.channel;
             channel.onmessage = event => {
@@ -334,7 +384,8 @@ async function connect() {
             if (pc.connectionState === "connected" && !ticks)
                 $("stats").textContent = routeLabel + "已连接，等待首帧…";
             if (peer && ["failed","disconnected","closed"].includes(pc.connectionState))
-                finish(ticks ? routeLabel + "已中断，请重新扫码。" : "未能建立视频通道。", !ticks && pc.connectionState==="failed");
+                finish(ticks || managing ? routeLabel + "已中断，请重新连接。" : "未能建立连接。",
+                    !ticks && !managing && pc.connectionState==="failed");
         };
         pc.ontrack = e => {
             if (peer !== pc || e.track.kind !== "video") return;
@@ -352,14 +403,7 @@ async function connect() {
         await pc.setLocalDescription(await pc.createAnswer());
         await collect(pc);
         if (peer !== pc || !candidateMode(pc.localDescription.sdp)) throw new Error();
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const cipher = await crypto.subtle.encrypt({name:"AES-GCM", iv,
-            additionalData:enc.encode("skylight-answer-v1")}, key, enc.encode(pc.localDescription.sdp));
-        const body = new Uint8Array(12 + cipher.byteLength);
-        body.set(iv);
-        body.set(new Uint8Array(cipher), 12);
-        if (peer !== pc) return;
-        if (!(await fetch(endpoint+"/answer", {...opts, method:"POST", body})).ok) throw new Error();
+        await postReply(key,opts,pc.localDescription.sdp,pc);
         if (peer === pc && !ticks && pc.connectionState !== "connected")
             $("stats").textContent = "正在建立" + routeLabel + "…";
     } catch {

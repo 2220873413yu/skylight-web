@@ -2,8 +2,9 @@
 // 只缓存应用界面。绝不代理邀请、信令、带参数的请求和第三方网址。
 const root = self.registration.scope;
 const prefix = "skylight-shell:" + root + ":";
-const version = prefix + "1";
-const files = ["./", "direct.css", "direct.js", "app.webmanifest", "icon-192.png", "icon-1024.png"]
+const version = prefix + "3";
+const files = ["./", "direct.css", "direct.js", "assistant.css", "assistant.js",
+    "app.webmanifest", "icon-192.png", "icon-1024.png"]
     .map(path => new URL(path, root).href);
 
 self.addEventListener("install", event => {
