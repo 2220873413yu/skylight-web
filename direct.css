@@ -1,0 +1,35 @@
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+body { margin:0; font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:#112843; background:#f4f8fc }
+#home { max-width:500px; margin:auto; min-height:100vh; min-height:100dvh; padding:calc(28px + env(safe-area-inset-top)) 26px calc(22px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; justify-content:space-between }
+header { display:flex; gap:10px; align-items:center; font-size:22px; font-weight:700 }
+small,footer { font-size:12px; color:#576e86 }
+small { letter-spacing:2px }
+article { margin:30px 0 }
+article span { color:#1459b8; font-size:14px; font-weight:600 }
+h1 { font-size:32px; margin:10px 0 }
+#status { color:#425973; line-height:1.6; min-height:3.2em }
+button { font:inherit; border:0; border-radius:15px; background:#135fd4; color:white; font-weight:600; width:100%; height:53px; cursor:pointer; touch-action:manipulation }
+button:disabled { opacity:.45 }
+#live { position:fixed; inset:0; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background:#060b12; display:grid; grid-template-rows:minmax(0,1fr) 46px; overscroll-behavior:none }
+#screen { max-width:100%; max-height:100%; place-self:center; touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none }
+#live div { display:flex; align-items:center; justify-content:space-between; font-size:13px; color:#cee3f5; padding:0 14px; gap:8px; font-variant-numeric:tabular-nums }
+#stop { width:64px; height:34px; border-radius:10px; background:#28394b }
+#stats { font-size:12px; line-height:1.45; overflow-wrap:anywhere }
+#stop { flex-shrink:0 }
+aside { background:#e5effc; padding:18px; border-radius:18px; font-size:14px; line-height:1.65; margin:0 0 20px }
+aside p { margin:6px 0 0; color:#425973 }
+#offline { color:#954208; background:#fff0cf; padding:12px; border-radius:12px }
+details { margin-top:16px; border-top:1px solid #dce5f0; line-height:1.6 }
+summary { padding:14px 0; cursor:pointer; color:#1556a9; font-weight:600 }
+label { color:#425973; font-size:14px }
+input { display:block; margin:12px 0; width:100%; font:inherit; padding:13px; border-radius:12px; border:1px solid #9aaec7 }
+#read { background:#183959 }
+#forget,#copy { background:transparent; color:#994635; font-size:14px }
+#copy { color:#1556a9 }
+footer { line-height:1.6 }
+@media(orientation:landscape) and (max-height:550px) {
+  #home { padding:14px 22px } article { margin:8px 0 } h1 { font-size:24px } article span,footer { display:none }
+  #live { grid-template-columns:minmax(0,1fr) 84px; grid-template-rows:100% }
+  #live div { flex-direction:column; padding:14px 5px; text-align:center; line-height:1.7 }
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; media-src 'self' blob:; connect-src 'self' https://*.lhr.life; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f4f8fc">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="天窗">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>天窗 · Skylight</title>
+  <link rel="manifest" href="./app.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./direct.css">
+  <script defer src="./direct.js"></script>
+</head>
+<body>
+<main>
+  <section id="home">
+    <header><svg width="34" height="34" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="9" fill="#135fd4"/>
+      <path d="M7 21L11 10L25 7L21 18Z" fill="#b4dcff"/><path d="M7 21L21 18L25 23L11 26Z" fill="white"/>
+    </svg>天窗 <small>SKYLIGHT</small></header>
+    <article>
+      <span>私人云手机</span>
+      <p id="offline" role="alert" hidden>当前离线，请连接 Wi-Fi 或移动网络后重试。</p>
+      <h1>连接家里的电脑</h1>
+      <p id="status" role="status">正在检查邀请…</p>
+      <button id="connect" disabled>开始直连</button>
+      <button id="copy" hidden>复制邀请到桌面版天窗</button>
+      <details id="pair">
+        <summary>使用新的配对邀请</summary>
+        <label for="link">从电脑二维码复制完整邀请链接，粘贴到这里。</label>
+        <input type="password" id="link" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="粘贴邀请链接">
+        <button id="read">读取邀请</button>
+      </details>
+      <button id="forget" hidden>清除此设备上的配对</button>
+    </article>
+    <aside id="install"><strong>添加到 iPhone 主屏幕</strong>
+      <p>在 Safari 点“分享” → “添加到主屏幕”，打开“作为网页 App 打开”并添加。再从桌面打开天窗配对。</p>
+    </aside>
+    <footer>仅在电脑端开启连接服务时可用</footer>
+  </section>
+  <section id="live" hidden>
+    <video id="screen" muted autoplay playsinline disablepictureinpicture></video>
+    <div><span id="stats">正在交换连接信息…</span><button id="stop">断开</button></div>
+  </section>
+</main>
+</body>
+</html>
