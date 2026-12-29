@@ -37,6 +37,8 @@ body.desktop {margin:0;background:#f1f5fa}
 #guard #g-setup ol {padding-left:22px;margin:0;line-height:1.65}
 #guard #g-setup li+li {margin-top:6px}
 #guard #g-reload {margin-top:10px}
+#guard #g-menus {display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:10px;margin-bottom:6px}
+#guard #g-menus button {padding:0 4px}
 #guard .receipt {font-size:12px;color:#526980;margin-top:2px}
 #guard .row {gap:5px;padding:6px 13px;min-height:68px}
 #guard .row+.row,#guard #g-log div+div {border-top:1px solid #ebeff5}

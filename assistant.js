@@ -35,6 +35,8 @@ window.SkylightAssistant = (() => {
         '<li>在电脑版助手确认已为本机建立独立会话，再点「天窗接入」并核对角色。若没有专用会话，请保留原助手运行。</li>'+
         '<li>这里显示「助手在线」后，点任务名称修改设置，再单独开启开关。查看画面无需等待助手接入。</li></ol></details>'+
         '<p id="g-note" role="status" aria-live="polite"></p>'+
+        '<section id="g-navigation" hidden><h3>打开游戏菜单</h3><div id="g-menus" class="card"></div>'+
+        '<small>先停在世界地图。电脑会在本机识别画面，逐步打开菜单后切回游戏。不会开启自动任务。</small></section>'+
         '<div class="columns"><section><h3>自动任务</h3><div id="g-list" class="card"></div></section>'+
         '<div><section><h3>设置</h3><div id="g-options" class="card"></div></section>'+
         '<section><h3>最近记录</h3><div id="g-log" class="card"></div></section></div></div>'+
@@ -87,6 +89,18 @@ window.SkylightAssistant = (() => {
     for(const task of tasks) addRow(...task);
     addRow("platform",names.platform);
     addRow("mode",names.mode);
+
+    // 浏览游戏入口使用本次电脑单独授予的权限，与六项任务的执行确认分开。
+    for(const [field,title] of Object.entries({collect:"附近资源",league:"联盟资源",hunt:"讨伐说明",training:"兵营",hero:"英雄",beacon:"烽火台"})) {
+        const button=node("button",title);
+        button.id="menu-"+field;
+        button.onclick=()=>{
+            if(!state || preview || desktop || get("navigation").hidden || queued || busy==="write") return;
+            if(confirm("确认当前在世界地图，打开「"+title+"」菜单？请暂时不要同时操作游戏。"))
+                send({op:"menu",field,version:state.version});
+        };
+        get("menus").append(button);
+    }
 
     /** 仅解释执行端的开关，日期采用手机本地时间，避免将昨天的记录误读为刚刚发生。 */
     function stamp(seconds) {
@@ -347,20 +361,35 @@ window.SkylightAssistant = (() => {
         busy=writing?"write":"read";
         if(!writing && state?.conditional) cmd={op:"read",version:state.version};
         if(writing) {
-            notice.textContent="正在提交…";
+            notice.textContent=cmd.op==="menu"?"正在核对地图，请勿同时操作…":"正在提交…";
             notice.dataset.ok="false";
             get("save").disabled=get("cancel").disabled=true;
             get("fields").inert=true;
         }
         try {
-            const reply=desktop?await local("/"+pick.value,cmd):await remote(cmd);
+            let reply=desktop?await local("/"+pick.value,cmd):await remote(cmd);
+            // 每次只接收上一步的短期续步号，不传触点或游戏文本，最多两次后续导航。
+            for(let i=0;cmd.op==="menu" && !desktop && !reply.error && reply.menu_next && i<2;i++) {
+                if(current!==session || document.hidden || root.hidden) return;
+                if(!reply.menu_access || !/^[0-9a-f]{24}$/.test(reply.menu_next)) throw new Error();
+                notice.textContent="正在核对下一页，请勿同时操作…";
+                reply=await remote({op:"menu_step",field:reply.menu_next,version:reply.state.version});
+            }
             if(current!==session) return;
+            const now=reply.state || state;
+            get("navigation").hidden=desktop || preview || reply.menu_access!==true ||
+                !now || now.rehearsal || now.online || now.failed || !!now.active.length || !!now.requested.length;
             if(!writing && state?.conditional && reply.unchanged===state.version) return;
             if(!reply.state) throw new Error();
             if(!state || state.version!==reply.state.version || state.online!==reply.state.online) paint(reply.state);
             if(reply.error) {
                 notice.textContent="";
                 (modal.open?get("error"):notice).textContent=reply.error;
+            } else if(cmd.op==="menu") {
+                if(reply.menu_sent===true) {
+                    notice.textContent="菜单操作已发送，请查看游戏。";
+                    queueMicrotask(()=>{ if(current===session && !root.hidden) get("back").click(); });
+                } else notice.textContent="未确认菜单操作，请查看游戏。";
             } else if(state.failed && cmd.op!=="save") {
                 notice.dataset.ok="false";
                 notice.textContent="未能确认任务状态，请在电脑端核对。";
@@ -389,6 +418,7 @@ window.SkylightAssistant = (() => {
                 get("summary").textContent="任务状态未知";
                 get("guide").textContent="连接恢复后会重新读取状态，未确认的操作请在电脑核对。";
                 get("setup").hidden=true;
+                get("navigation").hidden=true;
                 state=null;
                 for(const row of rows.values()) {
                     row.open.disabled=row.toggle.disabled=true;
@@ -428,6 +458,7 @@ window.SkylightAssistant = (() => {
         get("guide").textContent="";
         get("setup").hidden=true;
         get("setup").open=false;
+        get("navigation").hidden=true;
         get("save").disabled=get("cancel").disabled=false;
         get("fields").inert=false;
         get("log").replaceChildren();
@@ -451,6 +482,7 @@ window.SkylightAssistant = (() => {
         get("fields").replaceChildren();
         get("items").replaceChildren();
         get("log").replaceChildren();
+        get("navigation").hidden=true;
         root.dataset.online="false";
         root.hidden=true;
         preview=false;
