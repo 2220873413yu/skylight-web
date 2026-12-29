@@ -29,6 +29,15 @@ body.desktop {margin:0;background:#f1f5fa}
 #guard .device button {background:#ffffff1f;color:white;flex:none;border:1px solid #ffffff45}
 #guard #g-note,#guard #g-error {font-size:14px;color:#92481d;margin:12px 0 0}
 #guard #g-note:empty,#guard #g-error:empty {display:none}
+#guard #g-guide {font-size:13px;color:#50677f;margin:10px 3px 0}
+#guard #g-guide[data-alert=true] {color:#92481d}
+#guard #g-guide:empty,#guard .receipt:empty {display:none}
+#guard #g-setup {margin:0 3px;border:0;color:#425973;font-size:14px}
+#guard #g-setup summary {padding:9px 0;color:#1458ad;cursor:pointer;font-weight:600}
+#guard #g-setup ol {padding-left:22px;margin:0;line-height:1.65}
+#guard #g-setup li+li {margin-top:6px}
+#guard #g-reload {margin-top:10px}
+#guard .receipt {font-size:12px;color:#526980;margin-top:2px}
 #guard .row {gap:5px;padding:6px 13px;min-height:68px}
 #guard .row+.row,#guard #g-log div+div {border-top:1px solid #ebeff5}
 #guard .open {display:flex;align-items:flex-start;flex-direction:column;background:none;color:inherit;text-align:left;padding:8px 4px;flex:1;font-size:16px;min-width:0}
@@ -43,7 +52,8 @@ body.desktop {margin:0;background:#f1f5fa}
 #guard #g-disconnect {background:transparent;color:#88321e}
 #assistant-mode {display:flex;align-items:center;gap:9px;min-height:48px;margin-bottom:10px;line-height:1.45}
 #assistant-first {width:20px;height:20px;flex:none;margin:0;accent-color:#135fd4}
-#guard .phase {color:#18735e;font-size:12px;white-space:nowrap}
+#guard .phase {color:#96601a;font-size:12px;white-space:nowrap}
+#guard .phase[data-active=true] {color:#18735e}
 #guard .toggle {padding:0;width:50px;height:44px;background:none;position:relative}
 #guard .toggle:before,#guard .toggle:after {position:absolute;content:"";border-radius:22px}
 #guard .toggle:before {inset:7px 1px;background:#c4cfdb}
@@ -52,15 +62,24 @@ body.desktop {margin:0;background:#f1f5fa}
 #guard .toggle[aria-checked=true]:after {left:22px}
 #guard #g-log {padding:10px 16px;font-size:13px}
 #guard #g-log div {display:flex;gap:14px;padding:10px 0}
-#guard time {font-variant-numeric:tabular-nums;color:var(--muted)}
-#guard dialog {width:min(90vw,440px);border:none;border-radius:22px;padding:22px;color:#142c48;background:#fff}
+#guard time {font-variant-numeric:tabular-nums;color:var(--muted);flex:none}
+#guard dialog {width:min(93vw,440px);max-height:90dvh;overflow:auto;overscroll-behavior:contain;border:none;border-radius:22px;padding:20px;color:#142c48;background:#fff}
 #guard dialog::backdrop {background:#08203b88}
 #guard dialog p {font-size:14px;color:var(--muted);line-height:1.7}
 #guard dialog label {display:flex;align-items:center;gap:10px;padding:12px 0;color:inherit}
 #guard input,#guard textarea {border-radius:12px;background:#f3f7fb;border:1px solid #ccd8e6;width:100%;padding:12px;color:inherit;cursor:text}
-#guard textarea {min-height:140px;resize:vertical}
+#guard textarea {min-height:110px;resize:vertical;margin:0;display:block}
+#guard #g-fields input {margin:0;min-width:0}
+#guard .tools,#guard #g-items {display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:10px}
+#guard .tools input {flex:1;width:65px;padding:10px}
+#guard .tools button {flex:auto;padding:0 9px;font-size:13px;white-space:nowrap}
+#guard #g-count:not(:empty) {display:block;margin-top:12px}
+#guard #g-items:empty {display:none}
+#guard #g-items button {font-size:13px;background:#eff4fa;min-height:36px;padding:0 10px}
+#guard #g-items small {display:block;width:100%}
+#guard dialog label:has(:checked) {font-weight:600;color:#135bb8}
 #guard input:is([type=checkbox],[type=radio]) {display:inline-block;margin:0;width:20px;height:20px;accent-color:var(--blue);cursor:pointer}
-#guard .actions {justify-content:flex-end;margin-top:18px}
+#guard .actions {justify-content:flex-end;margin-top:16px;position:sticky;bottom:-20px;background:white;padding:10px 0}
 #guard .actions button {min-width:84px}
 #assistant-open {flex:none;width:65px;height:34px;font-size:14px;border-radius:10px}
 @media(min-width:760px) {

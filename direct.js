@@ -11,7 +11,58 @@ let endpoint = location.origin, connecting = false;
 let managing=false, resuming=false;
 const installed = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
 $("install").hidden = !!installed;
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {
+let updateWorker=null, reloadPending=false, bindingInMemory=false;
+
+/** 只在首页空闲时启用新版本，保留剪贴板草稿、邀请、临时配对以及正在进行的连接。 */
+function applyUpdate() {
+    if(!updateWorker && !reloadPending) return;
+    $("upgrade").hidden=false;
+    if(document.hidden || peer || connecting || busy || secret || bindingInMemory ||
+       !$("guard").hidden || $("home").hidden || $("link").value || $("pair").open) return;
+    if(reloadPending) {
+        reloadPending=false;
+        location.reload();
+    } else if(updateWorker) {
+        updateWorker.postMessage("activate-idle");
+        updateWorker=null;
+    }
+}
+
+/** 首次安装无需刷新。后续版本下载完毕只发出就绪通知，播放或编辑时禁止自动重载。 */
+async function installShell() {
+    const sw=navigator.serviceWorker;
+    let previous=sw.controller;
+    sw.addEventListener("controllerchange",()=>{
+        if(previous && previous!==sw.controller) {
+            reloadPending=true;
+            updateWorker=null;
+            applyUpdate();
+        }
+        previous=sw.controller;
+    });
+    const reg=await sw.register("./sw.js",{updateViaCache:"none"});
+    const observe=()=>{
+        const worker=reg.installing || reg.waiting;
+        if(!worker) return;
+        const ready=()=>{
+            if(worker.state==="installed" && sw.controller) {
+                updateWorker=worker;
+                applyUpdate();
+            }
+        };
+        worker.addEventListener("statechange",ready);
+        ready();
+    };
+    reg.addEventListener("updatefound",observe);
+    observe();
+    document.addEventListener("visibilitychange",()=>{
+        if(!document.hidden && navigator.onLine) reg.update().catch(()=>{});
+        applyUpdate();
+    });
+    $("pair").addEventListener("toggle",applyUpdate);
+    new MutationObserver(applyUpdate).observe($("guard"),{attributes:true,attributeFilter:["hidden"]});
+}
+if ("serviceWorker" in navigator) installShell().catch(() => {
     $("install").hidden = false;
     $("install").textContent = "离线首页不可用，联网时仍可连接。";
 });
@@ -64,7 +115,8 @@ async function remember(hex) {
     raw.fill(0);
     paired={key,id,endpoint};
     $("forget").hidden=false;
-    await storage(paired).catch(()=>{});
+    bindingInMemory=true;
+    await storage(paired).then(()=>{ bindingInMemory=false; }).catch(()=>{});
 }
 
 /** 按随机挑战领取新的加密邀请，旧会话尚在清理时只做有限重试。 */
@@ -112,7 +164,7 @@ async function recover(fallback=false, clicked=false) {
         start.disabled=false;
         start.textContent="重试配对";
         start.onclick=()=>recover(false,true);
-    } finally { busy=false; lock(connecting); }
+    } finally { busy=false; lock(connecting); applyUpdate(); }
 }
 
 /** 只读取扫码片段中的会话密钥，不在网络请求、缓存、会话存储中传递原值。 */
@@ -141,7 +193,7 @@ function setup() {
             start.textContent="连接并允许备用中转";
         }
         if (relay) {
-            document.querySelector("footer").textContent = "深圳服务器 · 加密中转 · 本轮共用 10 分钟";
+            document.querySelector("footer").textContent = "限时加密中转 · 截止时间以电脑端为准";
             statusLine.textContent = "仅用于限时测试，连接会产生服务器流量费。请核对电脑上的设备名称。";
             start.textContent = "开始加密中转";
         }
@@ -177,6 +229,19 @@ function send(action, point) {
     channel.send(bytes);
 }
 
+/** 切换朝向和改变屏幕尺寸时先取消按下的手指，避免旧坐标造成一次额外滑动。 */
+function cancelTouches() {
+    for(const p of touches.values()) send(3,p);
+    touches.clear();
+}
+window.addEventListener("resize",cancelTouches);
+$("rotate").onclick=()=>{
+    cancelTouches();
+    const turned=$("surface").classList.toggle("turned");
+    $("rotate").setAttribute("aria-pressed",String(turned));
+    $("rotate").textContent=turned?"还原":"旋转";
+};
+
 /** 用视频真实边界换算横竖屏落点，并在手指移出边缘后继续追踪抬起。 */
 function touch(event) {
     if (!ticks || managing || resuming || $("live").hidden || channel?.readyState !== "open") return;
@@ -194,8 +259,10 @@ function touch(event) {
     event.preventDefault();
     if (action !== 3) {
         const rect = video.getBoundingClientRect();
-        point.x = Math.min(1, Math.max(0, (event.clientX-rect.left)/rect.width));
-        point.y = Math.min(1, Math.max(0, (event.clientY-rect.top)/rect.height));
+        if(!rect.width || !rect.height) { cancelTouches(); return; }
+        const x=Math.min(1, Math.max(0, (event.clientX-rect.left)/rect.width));
+        const y=Math.min(1, Math.max(0, (event.clientY-rect.top)/rect.height));
+        [point.x,point.y]=$("surface").classList.contains("turned")?[y,1-x]:[x,y];
     }
     send(action, point);
     if (action === 1 || action === 3) touches.delete(event.pointerId);
@@ -208,8 +275,7 @@ function finish(text, fallback=false) {
     managing=resuming=false;
     window.SkylightAssistant.detach();
     clearTimeout(timer);
-    for (const p of touches.values()) send(3, p);
-    touches.clear();
+    cancelTouches();
     if (channel?.readyState === "open") {
         try { channel.send("bye"); } catch { /* 断网时由电脑端回收超时连接。 */ }
     }
@@ -230,6 +296,7 @@ function finish(text, fallback=false) {
         start.onclick=()=>recover(false,true);
         if(fallback && automatic && !document.hidden) recover(true);
     }
+    applyUpdate();
 }
 
 /** 读取实际选中的候选对和视频流。Safari 未报告的指标直接省略，不用零代替。 */
@@ -355,8 +422,7 @@ async function connect() {
                 // 助手页只维护管理通道。恢复观看时重新等待首个新画面再开启触控。
                 window.SkylightAssistant.attach(e.channel,()=>{
                     managing=true;
-                    for(const p of touches.values()) send(3,p);
-                    touches.clear();
+                    cancelTouches();
                     clearTimeout(timer);
                 },()=>{
                     managing=false;
@@ -408,7 +474,7 @@ async function connect() {
             $("stats").textContent = "正在建立" + routeLabel + "…";
     } catch {
         finish("无法使用此邀请，请检查网络并重新扫码。");
-    } finally { connecting=false; lock(busy); }
+    } finally { connecting=false; lock(busy); applyUpdate(); }
 }
 for (const type of ["pointerdown","pointerup","pointermove","pointercancel","lostpointercapture"])
     video.addEventListener(type, touch);

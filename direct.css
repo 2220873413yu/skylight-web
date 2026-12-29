@@ -13,6 +13,13 @@ button { font:inherit; border:0; border-radius:15px; background:#135fd4; color:w
 button:disabled { opacity:.45 }
 #live { position:fixed; inset:0; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background:#060b12; display:grid; grid-template-rows:minmax(0,1fr) 46px; overscroll-behavior:none }
 #screen { max-width:100%; max-height:100%; place-self:center; touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none }
+#surface { container-type:size; display:grid; grid-template: minmax(0,1fr) / minmax(0,1fr); min-width:0; min-height:0; overflow:hidden }
+#surface.turned #screen { max-width:100cqh; max-height:100cqw; transform:rotate(90deg) }
+#rotate { width:58px; height:34px; flex:none; border-radius:10px; font-size:14px; background:#28394b }
+#rotate[aria-pressed=true] { background:#165ec9 }
+#edition { letter-spacing:0; margin-top:6px; color:#596d84 }
+#upgrade { font-size:14px; line-height:1.5; color:#1756ab }
+@supports not (height: 100cqh) { #rotate {display:none} }
 #live div { display:flex; align-items:center; justify-content:space-between; font-size:13px; color:#cee3f5; padding:0 14px; gap:8px; font-variant-numeric:tabular-nums }
 #stop { width:64px; height:34px; border-radius:10px; background:#28394b }
 #stats { font-size:12px; line-height:1.45; overflow-wrap:anywhere }

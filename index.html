@@ -41,15 +41,17 @@
       </details>
       <button id="forget" hidden>清除此设备上的配对</button>
       <button id="assistant-preview">预览驻守助手</button>
+      <p id="upgrade" role="status" hidden>新版已就绪，将在返回空闲首页时更新。</p>
     </article>
     <aside id="install"><strong>添加到 iPhone 主屏幕</strong>
       <p>在 Safari 点“分享” → “添加到主屏幕”，打开“作为网页 App 打开”并添加。再从桌面打开天窗配对。</p>
     </aside>
     <footer>仅在电脑端开启连接服务时可用</footer>
+    <small id="edition">天窗网页版 · 04</small>
   </section>
   <section id="live" hidden>
-    <video id="screen" muted autoplay playsinline disablepictureinpicture></video>
-    <div><span id="stats">正在交换连接信息…</span><button id="assistant-open" hidden>助手</button><button id="stop">断开</button></div>
+    <section id="surface"><video id="screen" muted autoplay playsinline disablepictureinpicture></video></section>
+    <div><span id="stats">正在交换连接信息…</span><button id="rotate" aria-pressed="false">旋转</button><button id="assistant-open" hidden>助手</button><button id="stop">断开</button></div>
   </section>
   <section id="guard" hidden></section>
 </main>

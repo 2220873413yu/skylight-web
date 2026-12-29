@@ -2,7 +2,7 @@
 // 只缓存应用界面。绝不代理邀请、信令、带参数的请求和第三方网址。
 const root = self.registration.scope;
 const prefix = "skylight-shell:" + root + ":";
-const version = prefix + "3";
+const version = prefix + "4";
 const files = ["./", "direct.css", "direct.js", "assistant.css", "assistant.js",
     "app.webmanifest", "icon-192.png", "icon-1024.png"]
     .map(path => new URL(path, root).href);
@@ -10,6 +10,10 @@ const files = ["./", "direct.css", "direct.js", "assistant.css", "assistant.js",
 self.addEventListener("install", event => {
     event.waitUntil(caches.open(version).then(cache =>
         cache.addAll(files.map(url => new Request(url, {cache:"reload", redirect:"error", credentials:"omit"})))));
+});
+// 只有已安装新版的空闲首页能请求切换，其他页面自行判断何时允许刷新。
+self.addEventListener("message", event => {
+    if (event.data==="activate-idle" && event.source?.url.startsWith(root)) event.waitUntil(self.skipWaiting());
 });
 self.addEventListener("activate", event => {
     event.waitUntil((async () => {

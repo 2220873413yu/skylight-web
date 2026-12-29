@@ -16,11 +16,11 @@ window.SkylightAssistant = (() => {
         mode:[["normal","普通"],["fast","快速"]]
     };
     const hints = {
-        collect:"每行一组坐标，例如 97,192。最多 100 组，采集不主动使用恢复道具。",
+        collect:"逐个添加或粘贴坐标，每组用换行或分号隔开。X 和 Y 均为 0 至 10000。采集不主动使用恢复道具。",
         league:"维护一支本方队伍。采空或位置满时等待，不建矿。关闭开关不会撤回已有队伍。",
         hunt:"输入 1 至 200 格。不会自动使用疾行令。",
         training:"可多选。默认不使用训练加速。",
-        hero:"输入英雄编号，用逗号或空格分隔。开启恢复可能消耗道具。",
+        hero:"输入 1 至 10000000 的英雄编号，用逗号或空格分隔。开启恢复可能消耗道具。",
         beacon:"可多选。宝藏只使用已有斥候。",
         platform:"设置预期登录平台。实际登录需在游戏内本人授权，此处不会替你登录或切换账号。",
         mode:"普通采集与英雄恢复共用此项。修改前请关闭这两项。重新接入助手后恢复普通模式。"
@@ -30,12 +30,17 @@ window.SkylightAssistant = (() => {
         '<div class="intro"><h1>驻守助手</h1><select id="g-pick" aria-label="云手机" hidden></select></div>'+
         '<section class="card device"><div><small id="g-badge">正在连接</small><h2 id="g-name">等待设备</h2>'+
         '<span id="g-summary">正在同步设置</span></div><button id="g-pause" disabled>全部暂停</button></section>'+
+        '<p id="g-guide"></p><details id="g-setup" hidden><summary>如何接入电脑版助手</summary>'+
+        '<ol><li>在下方设置预期登录平台，登录授权由本人完成。</li>'+
+        '<li>在电脑版助手确认已为本机建立独立会话，再点「天窗接入」并核对角色。若没有专用会话，请保留原助手运行。</li>'+
+        '<li>这里显示「助手在线」后，点任务名称修改设置，再单独开启开关。查看画面无需等待助手接入。</li></ol></details>'+
         '<p id="g-note" role="status" aria-live="polite"></p>'+
         '<div class="columns"><section><h3>自动任务</h3><div id="g-list" class="card"></div></section>'+
         '<div><section><h3>设置</h3><div id="g-options" class="card"></div></section>'+
         '<section><h3>最近记录</h3><div id="g-log" class="card"></div></section></div></div>'+
-        '<dialog id="g-editor"><h2 id="g-title"></h2><p id="g-help"></p><div id="g-fields"></div>'+
-        '<p id="g-error" role="alert"></p><div class="actions"><button id="g-cancel">取消</button>'+
+        '<dialog id="g-editor" aria-labelledby="g-title"><h2 id="g-title"></h2><p id="g-help"></p>'+
+        '<div id="g-fields"></div><small id="g-count" aria-live="polite"></small><div id="g-items"></div>'+
+        '<p id="g-error" role="alert"></p><button id="g-reload" hidden>放弃草稿，读取最新设置</button><div class="actions"><button id="g-cancel">取消</button>'+
         '<button id="g-save">保存</button></div></dialog></div>';
     const get = id => root.querySelector("#g-"+id);
     const modal=get("editor"), pick=get("pick"), notice=get("note");
@@ -57,7 +62,8 @@ window.SkylightAssistant = (() => {
         const open=node("button",undefined,"open");
         open.id="setting-"+key;
         const summary=node("small",hint);
-        open.append(node("strong",title),summary);
+        const receipt=node("small","","receipt");
+        open.append(node("strong",title),summary,receipt);
         open.onclick=()=>edit(key);
         row.append(open);
         const toggle=node("button",undefined,"toggle");
@@ -76,11 +82,25 @@ window.SkylightAssistant = (() => {
             open.classList.add("option");
         }
         get(hint?"list":"options").append(row);
-        rows.set(key,{open,summary,toggle,phase});
+        rows.set(key,{open,summary,toggle,phase,receipt});
     }
     for(const task of tasks) addRow(...task);
     addRow("platform",names.platform);
     addRow("mode",names.mode);
+
+    /** 仅解释执行端的开关，日期采用手机本地时间，避免将昨天的记录误读为刚刚发生。 */
+    function stamp(seconds) {
+        const when=new Date(seconds*1000);
+        const day=when.toDateString()===new Date().toDateString()?"":(when.getMonth()+1)+"/"+when.getDate()+" ";
+        return day+when.toLocaleTimeString("zh-CN",{hour12:false});
+    }
+
+    /** 在编辑器打开时检查运行锁，不能通过调整共用选项改变已启动的任务。 */
+    function locked(key) {
+        const active=[...state.requested,...state.active];
+        return active.includes(key) || (key==="mode" && active.some(k=>k==="collect" || k==="hero")) ||
+            (key==="platform" && (state.bound || state.online));
+    }
 
     /** 根据各项真实配置给出摘要，明确区分等待回执和执行端失联。 */
     function describe(k,v) {
@@ -97,28 +117,73 @@ window.SkylightAssistant = (() => {
         state=s;
         get("name").textContent=s.name;
         get("badge").textContent=s.rehearsal?"离线演练":s.online?"助手在线":"执行端未连接";
-        get("summary").textContent=s.online?(s.rehearsal?"演练开关 ":"已确认开启 ")+s.active.length+" / 6":
-            "可保存设置，无法确认游戏任务状态";
+        const waiting=tasks.filter(([k])=>s.requested.includes(k)!==s.active.includes(k)).length;
+        get("summary").textContent=s.online?(s.rehearsal?"演练开关 ":"已确认开启 ")+s.active.length+" / 6"+
+            (waiting?" · "+waiting+" 项待确认":""):"可保存设置，无法确认游戏任务状态";
+        get("guide").textContent=preview?"仅展示设置，不会连接设备。":s.failed?
+            "有操作未确认，请先在电脑端核对任务状态。":s.rehearsal?
+            "演练只测试开关，不会操作游戏。":s.online?
+            "断开手机后，电脑仍会执行已开启的任务。暂停不会撤回已派出的队伍。":
+            "请在电脑版助手中确认这台云手机的专用会话。接入后需手动开启任务。";
+        get("guide").dataset.alert=String(!!s.failed);
+        get("setup").hidden=preview || s.online;
         root.dataset.online=String(s.online);
         root.dataset.version=s.version;
-        for(const [key,{open,summary,toggle,phase}] of rows) {
+        for(const [key,{open,summary,toggle,phase,receipt}] of rows) {
             const active=s.active.includes(key), wanted=s.requested.includes(key);
+            const missing=key!=="league" && Array.isArray(s.options[key]) && !s.options[key].length;
+            const last=s.receipts?.[key];
+            const result=last && {on:"确认开启",off:"确认关闭",unknown:"连接中断，待核对",rejected:"未确认，请核对"}[last[1]];
+            receipt.textContent=result?stamp(last[0])+" · "+result:"";
             summary.textContent=describe(key,s.options[key]);
             toggle.setAttribute("aria-checked",String(active));
-            toggle.disabled=!s.online || active!==wanted;
-            phase.textContent=!s.online?"":active!==wanted?"确认中":active?"已开启":"";
-            open.disabled=key==="platform" && s.bound;
+            toggle.disabled=!s.online || active!==wanted || (missing && !active);
+            phase.textContent=active!==wanted?(wanted?"开启中":"暂停中"):active?"已开启":missing?"待设置":"";
+            phase.dataset.active=String(active && wanted);
+            open.disabled=false;
         }
         get("pause").disabled=!s.online || !(s.active.length||s.requested.length);
         const log=get("log");
         log.replaceChildren();
         for(const [time,text] of s.log.slice(0,6)) {
             const line=node("div");
-            line.append(node("time",new Date(time*1000).toLocaleTimeString("zh-CN",{hour12:false})),node("span",text));
+            line.append(node("time",stamp(time)),node("span",text));
             log.append(line);
         }
         if(!s.log.length) log.append(node("small","暂无操作记录"));
-        if(modal.open && editVersion!==s.version) get("error").textContent="另一端已更新，请关闭后重新编辑。";
+        if(modal.open && editVersion!==s.version) {
+            get("error").textContent="另一端已更新，草稿未保存，请核对后重新编辑。";
+            get("reload").hidden=false;
+        }
+    }
+
+    /** 快捷按钮只更新本地草稿，保存时再与 Windows 核对版本。 */
+    function shortcut(group,label,action) {
+        const button=node("button",label);
+        button.type="button";
+        button.onclick=action;
+        group.append(button);
+        return button;
+    }
+
+    /** 用数字键盘逐条录入坐标，未点添加时阻止保存半条坐标。 */
+    function coordinateTools(group,field) {
+        const axes=["X","Y"].map(axis=>{
+            const input=node("input");
+            input.inputMode="numeric";
+            input.autocomplete="off";
+            input.placeholder=axis;
+            input.setAttribute("aria-label",axis+" 坐标");
+            group.append(input);
+            return input;
+        });
+        shortcut(group,"添加",()=>{
+            const before=field.value;
+            field.value=[before.trim(),axes.map(n=>n.value.trim()).join(", ")].filter(Boolean).join("\n");
+            if(!validate()) { field.value=before; return; }
+            for(const input of axes) input.value="";
+            axes[0].focus();
+        });
     }
 
     /** 打开单项编辑器，记录用户看到的版本，提交时仍由电脑端核对。 */
@@ -129,10 +194,15 @@ window.SkylightAssistant = (() => {
         get("title").textContent=names[key];
         get("help").textContent=hints[key];
         get("error").textContent="";
-        get("save").hidden=preview || key==="league";
-        get("cancel").textContent=preview?"关闭":"取消";
+        get("reload").hidden=true;
+        const readonly=preview || key==="league" || locked(key);
+        get("save").hidden=readonly;
+        get("cancel").textContent=readonly?"关闭":"取消";
+        get("count").textContent="";
+        get("items").replaceChildren();
         const fields=get("fields"), value=state.options[key];
         fields.replaceChildren();
+        const tools=node("div",undefined,"tools");
         if(choices[key]) {
             for(const [id,label] of choices[key]) {
                 const item=node("label"), box=node("input");
@@ -143,32 +213,99 @@ window.SkylightAssistant = (() => {
                 item.append(box,node("span",label));
                 fields.append(item);
             }
+            if(Array.isArray(value)) {
+                for(const checked of [true,false]) shortcut(tools,checked?"全选":"清空",()=>{
+                    for(const box of fields.querySelectorAll("input")) box.checked=checked;
+                    validate();
+                });
+            }
         } else if(key!=="league") {
             const field=node(key==="hunt"?"input":"textarea");
             field.setAttribute("aria-label",names[key]);
             field.value=key==="hunt"?value:key==="hero"?value.join(", "):value.map(p=>p.join(", ")).join("\n");
-            if(key==="hunt") { field.type="number"; field.min=1; field.max=200; }
+            field.autocomplete="off";
+            field.spellcheck=false;
+            if(key==="hunt") {
+                field.inputMode="numeric";
+                for(const radius of [10,20,50,100,200]) shortcut(tools,radius+" 格",()=>{
+                    field.value=String(radius);
+                    validate();
+                });
+            } else {
+                field.placeholder=key==="collect"?"例如 97，192\n105，206":"例如 12，32，51";
+                if(key==="collect") coordinateTools(tools,field);
+            }
             fields.append(field);
         }
-        if(preview) {
-            get("help").textContent="只读示例，未连接电脑。"+hints[key];
+        if(readonly) {
+            const why=preview?"只读示例，未连接电脑。":key==="league"?"":key==="platform"?
+                "平台已绑定。":"请先关闭相关任务再修改。";
+            get("help").textContent=why+hints[key];
             for(const el of fields.querySelectorAll("input,textarea")) el.disabled=true;
+        } else {
+            if(tools.childElementCount) fields.append(tools);
+            validate();
         }
         modal.showModal();
+        modal.scrollTop=0;
     }
 
-    /** 将中文逗号与换行规范化成类型明确的数组，非法文本交由校验提示。 */
+    /** 支持中文标点、全角数字与批量粘贴。拒绝重复值、小数、科学计数法和残缺坐标。 */
     function readValue(key) {
         const fields=get("fields");
         if(choices[key]) {
             const list=[...fields.querySelectorAll(":checked")].map(n=>n.value);
             return Array.isArray(state.options[key])?list.map(Number):list[0]||"";
         }
-        const text=fields.firstChild.value.trim();
-        if(key==="hunt") return Number(text);
+        const text=fields.firstChild.value.normalize("NFKC").trim();
+        if(key==="hunt") {
+            if(!/^\d+$/.test(text) || Number(text)<1 || Number(text)>200) throw new Error("请输入 1 至 200 的整数。");
+            return Number(text);
+        }
         if(!text) return [];
-        const parse=line=>line.trim().split(/[,，\s]+/).map(n=>/^\d+$/.test(n)?Number(n):null);
-        return key==="collect"?text.split(/\r?\n/).filter(x=>x.trim()).map(parse):parse(text);
+        const coords=key==="collect", limit=coords?100:1000;
+        const parts=text.split(coords?/[;\n]/:/[,、;\s]+/).map(v=>v.trim()).filter(Boolean);
+        if(!parts.length || parts.length>limit) throw new Error("请输入 1 至 "+limit+" 项，清空内容可移除全部。");
+        const seen=new Map();
+        return parts.map((item,i)=>{
+            const match=coords?/^(\d+)(?:\s*[,、]\s*|\s+)(\d+)$/.exec(item):/^(\d+)$/.exec(item);
+            const numbers=match?.slice(1).map(Number);
+            if(!match || numbers.some(n=>coords?n>10000:n<1 || n>10000000))
+                throw new Error("第 "+(i+1)+" 项"+(coords?"需填两个 0 至 10000 的整数。":"需填写有效的英雄编号。"));
+            const id=numbers.join(",");
+            if(seen.has(id)) throw new Error("第 "+(i+1)+" 项与第 "+seen.get(id)+" 项重复。");
+            seen.set(id,i+1);
+            return coords?numbers:numbers[0];
+        });
+    }
+
+    /** 输入时校验并展示可删除的前几项，后续内容在原文本框中保留，避免千个按钮拖慢手机。 */
+    function validate() {
+        const key=editKey, items=get("items"), count=get("count");
+        items.replaceChildren();
+        count.textContent="";
+        try {
+            const value=readValue(key);
+            get("error").textContent=editVersion===state.version?"":"另一端已更新，草稿未保存，请核对后重新编辑。";
+            if(Array.isArray(value)) {
+                const limit=key==="collect"?100:key==="hero"?1000:choices[key].length;
+                count.textContent="已选 "+value.length+" / "+limit+(value.length?"":" · 未设置时不能开启");
+                if(key==="collect" || key==="hero") {
+                    for(const [i,v] of value.slice(0,8).entries()) {
+                        const title=String(v);
+                        shortcut(items,title+" ×",()=>{
+                            get("fields").firstChild.value=value.filter((_,n)=>n!==i).join(key==="hero"?", ":"\n");
+                            validate();
+                        }).setAttribute("aria-label","移除 "+title);
+                    }
+                    if(value.length>8) items.append(node("small","其余 "+(value.length-8)+" 项请在上方编辑"));
+                }
+            }
+            return {value};
+        } catch(error) {
+            get("error").textContent="设置无效，"+error.message;
+            return null;
+        }
     }
 
     /** 桌面只访问同源回环服务，令牌只放在内存及请求头。 */
@@ -188,7 +325,8 @@ window.SkylightAssistant = (() => {
             const deadline=setTimeout(()=>{ if(data===channel) channel.close(); reject(new Error()); },6000);
             const prefix=String(++sequence)+" ";
             pending={resolve,reject,deadline,prefix};
-            channel.send(prefix+JSON.stringify(cmd));
+            try { channel.send(prefix+JSON.stringify(cmd)); }
+            catch(error) { clearTimeout(deadline); pending=null; reject(error); }
         });
     }
 
@@ -199,7 +337,7 @@ window.SkylightAssistant = (() => {
         const writing=cmd.op!=="read";
         if(busy) {
             // 刷新期间允许排队一次人工操作。保留点击时的版本，不覆盖另一端的改动。
-            if(writing && busy==="read" && !queued) queued=cmd;
+            if(writing && busy==="read" && (!queued || cmd.op==="pause")) queued=cmd;
             else if(writing) {
                 notice.dataset.ok="false";
                 notice.textContent="上一项仍在处理，请稍后再试。";
@@ -207,21 +345,33 @@ window.SkylightAssistant = (() => {
             return;
         }
         busy=writing?"write":"read";
-        if(writing) { notice.textContent=""; notice.dataset.ok="false"; }
+        if(!writing && state?.conditional) cmd={op:"read",version:state.version};
+        if(writing) {
+            notice.textContent="正在提交…";
+            notice.dataset.ok="false";
+            get("save").disabled=get("cancel").disabled=true;
+            get("fields").inert=true;
+        }
         try {
             const reply=desktop?await local("/"+pick.value,cmd):await remote(cmd);
             if(current!==session) return;
+            if(!writing && state?.conditional && reply.unchanged===state.version) return;
             if(!reply.state) throw new Error();
             if(!state || state.version!==reply.state.version || state.online!==reply.state.online) paint(reply.state);
             if(reply.error) {
+                notice.textContent="";
                 (modal.open?get("error"):notice).textContent=reply.error;
             } else if(state.failed && cmd.op!=="save") {
                 notice.dataset.ok="false";
-                notice.textContent="助手未能执行，已暂停。请在电脑端核对。";
+                notice.textContent="未能确认任务状态，请在电脑端核对。";
             } else if(writing) {
                 modal.close();
                 notice.dataset.ok=String(cmd.op==="save");
-                notice.textContent=cmd.op==="save"?"已保存，两端共用此设置":"已提交，等待助手确认";
+                notice.textContent=cmd.op==="save"?"已保存，两端共用此设置":
+                    cmd.op==="pause" && !state.active.length && !state.requested.length?
+                        "已撤销请求，当前无已确认开启的任务":"已提交，等待助手确认";
+            } else if(notice.textContent.includes("同步中断")) {
+                notice.textContent="同步已恢复，请核对最新状态。";
             } else if(!state.online && notice.textContent.includes("等待助手确认")) {
                 notice.textContent="执行端已断开，请在电脑端核对。";
             } else if(notice.textContent.includes("等待助手确认") &&
@@ -237,14 +387,22 @@ window.SkylightAssistant = (() => {
                 notice.textContent="同步中断，请核对连接，未自动重发操作。";
                 get("badge").textContent="同步中断";
                 get("summary").textContent="任务状态未知";
+                get("guide").textContent="连接恢复后会重新读取状态，未确认的操作请在电脑核对。";
+                get("setup").hidden=true;
                 state=null;
-                for(const row of rows.values()) { row.open.disabled=true; row.toggle.disabled=true; }
+                for(const row of rows.values()) {
+                    row.open.disabled=row.toggle.disabled=true;
+                    row.toggle.setAttribute("aria-checked","false");
+                    row.phase.textContent=row.receipt.textContent="";
+                }
                 get("pause").disabled=true;
                 if(modal.open) modal.close();
             }
         } finally {
             if(current===session) {
                 busy=false;
+                get("save").disabled=get("cancel").disabled=false;
+                get("fields").inert=false;
                 const next=queued;
                 queued=null;
                 if(next && state) send(next);
@@ -267,11 +425,16 @@ window.SkylightAssistant = (() => {
         notice.textContent="";
         get("name").textContent="正在同步";
         get("summary").textContent="";
+        get("guide").textContent="";
+        get("setup").hidden=true;
+        get("setup").open=false;
+        get("save").disabled=get("cancel").disabled=false;
+        get("fields").inert=false;
         get("log").replaceChildren();
         get("pause").disabled=true;
         for(const row of rows.values()) {
             row.open.disabled=row.toggle.disabled=true;
-            row.summary.textContent=row.phase.textContent="";
+            row.summary.textContent=row.phase.textContent=row.receipt.textContent="";
             row.toggle.setAttribute("aria-checked","false");
         }
         send();
@@ -286,6 +449,7 @@ window.SkylightAssistant = (() => {
         if(pending) { clearTimeout(pending.deadline); pending.reject(new Error()); pending=null; }
         modal.close();
         get("fields").replaceChildren();
+        get("items").replaceChildren();
         get("log").replaceChildren();
         root.dataset.online="false";
         root.hidden=true;
@@ -319,7 +483,7 @@ window.SkylightAssistant = (() => {
         get("disconnect").hidden=false;
         get("disconnect").onclick=disconnect;
         get("back").onclick=()=>{
-            if(channel.readyState!=="open") return;
+            if(channel.readyState!=="open" || queued || busy==="write") return;
             hide();
             channel.send("watch");
             close();
@@ -349,8 +513,29 @@ window.SkylightAssistant = (() => {
     }
 
     get("pause").onclick=()=>send({op:"pause",version:state.version});
+    get("reload").onclick=()=>{
+        if(!state || queued || busy==="write") return;
+        modal.close();
+        edit(editKey);
+    };
+    modal.oncancel=event=>{ if(busy==="write" || queued) event.preventDefault(); };
     get("cancel").onclick=()=>modal.close();
-    get("save").onclick=()=>send({op:"save",version:editVersion,field:editKey,value:readValue(editKey)});
+    get("fields").oninput=()=>{ if(!get("save").hidden) validate(); };
+    get("save").onclick=()=>{
+        if(!state || get("save").hidden || queued || busy==="write") return;
+        if(get("fields").querySelector(".tools input") &&
+           [...get("fields").querySelectorAll(".tools input")].some(input=>input.value.trim())) {
+            get("error").textContent="还有坐标未添加，请点添加或清空 X 和 Y。";
+            return;
+        }
+        const checked=validate();
+        if(!checked) return;
+        if(editKey==="platform" && !checked.value) {
+            get("error").textContent="请选择登录平台。";
+            return;
+        }
+        send({op:"save",version:editVersion,field:editKey,value:checked.value});
+    };
     if(!desktop) {
         // 公开的预览不访问配对数据、配置库或安卓实例，也不创建网络连接。
         document.getElementById("assistant-preview").onclick=()=>{
