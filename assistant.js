@@ -36,7 +36,10 @@ window.SkylightAssistant = (() => {
         '<li>这里显示「助手在线」后，点任务名称修改设置，再单独开启开关。查看画面无需等待助手接入。</li></ol></details>'+
         '<p id="g-note" role="status" aria-live="polite"></p>'+
         '<section id="g-navigation" hidden><h3>打开游戏菜单</h3><div id="g-menus" class="card"></div>'+
-        '<small>先停在世界地图。电脑会在本机识别画面，逐步打开菜单后切回游戏。不会开启自动任务。</small></section>'+
+        '<small>从世界地图打开「附近资源」，仅查看列表。下方的自动任务需要另接驻守助手。</small>'+
+        '<div id="g-once" hidden><h3>普通采集 · 一次</h3><div class="card choices">'+
+        '<button id="g-wood">伐木场</button><button id="g-grain">农田</button></div>'+
+        '<small>先停在附近资源列表。只检查选定类型中等级最高的一处。临时选择西施，派出前再由你确认。</small></div></section>'+
         '<div class="columns"><section><h3>自动任务</h3><div id="g-list" class="card"></div></section>'+
         '<div><section><h3>设置</h3><div id="g-options" class="card"></div></section>'+
         '<section><h3>最近记录</h3><div id="g-log" class="card"></div></section></div></div>'+
@@ -100,6 +103,42 @@ window.SkylightAssistant = (() => {
                 send({op:"menu",field,version:state.version});
         };
         get("menus").append(button);
+    }
+
+    // 第一次确认只允许准备临时队伍。下面核对实际负重和预计耗时之后才可能提交。
+    for(const field of ["wood","grain"]) {
+        get(field).onclick=()=>{
+            if(!state || preview || desktop || get("once").hidden || get("navigation").hidden ||
+               queued || busy==="write" || root.hidden) return;
+            const name=get(field).textContent;
+            if(confirm("当前在附近资源列表吗？将检查"+name+"，仅在无人驻守时临时选择西施。暂不派出。"))
+                send({op:"harvest",field,version:state.version});
+        };
+    }
+
+    /** 步骤号由电脑发放，最多检查资源、查看队伍、选将、读数。缺少二次确认不会出征。 */
+    async function prepareHarvest(current,field,reply) {
+        const labels=["正在核对无人驻守和库存…","正在检查空队伍与西施…","正在读取负重和耗时…"];
+        for(let i=0; i<=labels.length; i++) {
+            if(reply.error) return reply;
+            if(current!==session || document.hidden || root.hidden || !reply.harvest_access ||
+                !reply.menu_access || !/^[0-9a-f]{24}$/.test(reply.harvest_next)) throw new Error();
+            const next={field:reply.harvest_next,version:reply.state.version};
+            if(i===labels.length) {
+                const info=reply.harvest_review;
+                if(!info || ![info.amount,info.capacity,info.speed,info.seconds].every(
+                    n=>Number.isSafeInteger(n) && n>0)) throw new Error();
+                const question="确认只派西施采集一次？会占用一支队伍，可能消耗行军体力。\n"+
+                    get(field).textContent+"存量 "+info.amount+"，负重 "+info.capacity+
+                    "，速度 "+info.speed+"/分，预计行军 "+info.seconds+" 秒。\n请在 12 秒内确认。";
+                const accept=confirm(question);
+                if(current!==session || document.hidden || root.hidden) throw new Error();
+                notice.textContent=accept?"正在核对队伍并提交一次…":"正在取消…";
+                return await remote({...next,op:accept?"harvest_confirm":"harvest_cancel"});
+            }
+            notice.textContent=labels[i];
+            reply=await remote({...next,op:"harvest_next"});
+        }
     }
 
     /** 仅解释执行端的开关，日期采用手机本地时间，避免将昨天的记录误读为刚刚发生。 */
@@ -336,7 +375,9 @@ window.SkylightAssistant = (() => {
         return new Promise((resolve,reject)=>{
             const channel=data;
             if(!channel || channel.readyState!=="open" || pending) return reject(new Error());
-            const deadline=setTimeout(()=>{ if(data===channel) channel.close(); reject(new Error()); },6000);
+            // 采集要做多帧核验。给单步识别、触点回执及网络留出时间，超时仍然不重发。
+            const timeout=cmd.op.startsWith("harvest")?11000:6000;
+            const deadline=setTimeout(()=>{ if(data===channel) channel.close(); reject(new Error()); },timeout);
             const prefix=String(++sequence)+" ";
             pending={resolve,reject,deadline,prefix};
             try { channel.send(prefix+JSON.stringify(cmd)); }
@@ -368,6 +409,7 @@ window.SkylightAssistant = (() => {
         }
         try {
             let reply=desktop?await local("/"+pick.value,cmd):await remote(cmd);
+            if(cmd.op==="harvest" && !desktop) reply=await prepareHarvest(current,cmd.field,reply);
             // 每次只接收上一步的短期续步号，不传触点或游戏文本，最多两次后续导航。
             for(let i=0;cmd.op==="menu" && !desktop && !reply.error && reply.menu_next && i<2;i++) {
                 if(current!==session || document.hidden || root.hidden) return;
@@ -379,12 +421,17 @@ window.SkylightAssistant = (() => {
             const now=reply.state || state;
             get("navigation").hidden=desktop || preview || reply.menu_access!==true ||
                 !now || now.rehearsal || now.online || now.failed || !!now.active.length || !!now.requested.length;
+            get("once").hidden=get("navigation").hidden || reply.harvest_access!==true;
             if(!writing && state?.conditional && reply.unchanged===state.version) return;
             if(!reply.state) throw new Error();
             if(!state || state.version!==reply.state.version || state.online!==reply.state.online) paint(reply.state);
             if(reply.error) {
                 notice.textContent="";
                 (modal.open?get("error"):notice).textContent=reply.error;
+            } else if(cmd.op==="harvest") {
+                if(!reply.harvest_sent && !reply.harvest_cancelled) throw new Error();
+                notice.textContent=reply.harvest_sent?"已发送一次，请查看游戏结果。":"取消派出，临时选择仍在游戏中。";
+                queueMicrotask(()=>{ if(current===session && !root.hidden) get("back").click(); });
             } else if(cmd.op==="menu") {
                 if(reply.menu_sent===true) {
                     notice.textContent="菜单操作已发送，请查看游戏。";
