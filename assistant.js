@@ -39,7 +39,8 @@ window.SkylightAssistant = (() => {
         '<small>从世界地图打开「附近资源」，仅查看列表。下方的自动任务需要另接驻守助手。</small>'+
         '<div id="g-once" hidden><h3>普通采集 · 一次</h3><div class="card choices">'+
         '<button id="g-wood">伐木场</button><button id="g-grain">农田</button></div>'+
-        '<small>先停在附近资源列表。只检查选定类型中等级最高的一处。临时选择西施，派出前再由你确认。</small></div></section>'+
+        '<small id="g-steps">先停在附近资源列表。只检查选定类型中等级最高的一处。临时选择西施，派出前再由你确认。</small>'+
+        '<button id="g-verified" hidden>核实无主，预览西施队伍</button></div></section>'+
         '<div class="columns"><section><h3>自动任务</h3><div id="g-list" class="card"></div></section>'+
         '<div><section><h3>设置</h3><div id="g-options" class="card"></div></section>'+
         '<section><h3>最近记录</h3><div id="g-log" class="card"></div></section></div></div>'+
@@ -51,6 +52,7 @@ window.SkylightAssistant = (() => {
     const modal=get("editor"), pick=get("pick"), notice=get("note");
     let state=null, session=0, timer=null, busy=false, editKey=null, editVersion=null;
     let data=null, pending=null, queued=null, sequence=0, token="", preview=false;
+    let inspectFirst=false, site=null;
     const rows = new Map();
 
     /** 生成无 HTML 插值的可访问控件，保证实例名称和服务器提示不能注入页面。 */
@@ -111,15 +113,49 @@ window.SkylightAssistant = (() => {
             if(!state || preview || desktop || get("once").hidden || get("navigation").hidden ||
                queued || busy==="write" || root.hidden) return;
             const name=get(field).textContent;
-            if(confirm("当前在附近资源列表吗？将检查"+name+"，仅在无人驻守时临时选择西施。暂不派出。"))
-                send({op:"harvest",field,version:state.version});
+            const question=inspectFirst?"从附近资源列表打开等级最高的一处"+name+"？请查看归属和守军，暂不选将。":
+                "当前在附近资源列表吗？将检查"+name+"，仅在无人驻守时临时选择西施。暂不派出。";
+            if(confirm(question)) send({op:inspectFirst?"harvest_locate":"harvest",field,version:state.version});
         };
     }
 
+    // 查看新画面后再由本人核实归属。此步骤只检查队伍，不能代替最终确认。
+    get("verified").onclick=()=>{
+        if(!site || !state || root.hidden || document.hidden || get("once").hidden ||
+           get("navigation").hidden || queued || busy==="write") return;
+        const question="已亲自确认当前"+site.level+"级"+site.kind+"无主、暂无守军且没有争夺吗？"+
+            "不确定请取消。继续只会检查空队伍并临时选择西施，暂不派出。";
+        if(confirm(question)) send({op:"harvest_verified",field:site.field,version:state.version});
+    };
+
+    /** 只根据电脑本次回执展示可用步骤。即使设置未发生变化，也要更新临时授权。 */
+    function showManual(reply) {
+        inspectFirst=reply.harvest_inspect_first===true && !get("navigation").hidden;
+        const candidate=reply.harvest_site;
+        site=inspectFirst && !get("once").hidden && candidate &&
+            /^[0-9a-f]{24}$/.test(candidate.field) && ["伐木场","农田"].includes(candidate.kind) &&
+            Number.isInteger(candidate.level) ? candidate : null;
+        get("verified").hidden=!site;
+        get("wood").parentElement.hidden=!!site;
+        if(!inspectFirst) {
+            get("steps").textContent="先停在附近资源列表。只检查选定类型中等级最高的一处。临时选择西施，派出前再由你确认。";
+            return;
+        }
+        const used=reply.harvest_used===true;
+        get("badge").textContent=used?"单次许可已用":get("once").hidden?"菜单可用":"单次采集可用";
+        get("summary").textContent="六项自动任务尚未接入";
+        get("guide").textContent=used?"请查看游戏确认派队结果。本轮不会再次派出。":site?
+            "已查看 "+site.level+" 级"+site.kind+"。请在下方核对后预览队伍。":
+            "先在世界地图关闭弹窗，点「附近资源」。看到列表后回助手，选择伐木场或农田。";
+        get("steps").textContent=site?"不确定归属或有守军时，请返回画面。切换地点或超时需重新查看。":
+            "只打开同类中等级最高的一处。查看后不要触碰地图，回助手核实无主，再预览队伍。";
+        get("setup").hidden=true;
+    }
+
     /** 步骤号由电脑发放，最多检查资源、查看队伍、选将、读数。缺少二次确认不会出征。 */
-    async function prepareHarvest(current,field,reply) {
+    async function prepareHarvest(current,field,reply,verified=false) {
         const labels=["正在核对无人驻守和库存…","正在检查空队伍与西施…","正在读取负重和耗时…"];
-        for(let i=0; i<=labels.length; i++) {
+        for(let i=verified?1:0; i<=labels.length; i++) {
             if(reply.error) return reply;
             if(current!==session || document.hidden || root.hidden || !reply.harvest_access ||
                 !reply.menu_access || !/^[0-9a-f]{24}$/.test(reply.harvest_next)) throw new Error();
@@ -129,7 +165,7 @@ window.SkylightAssistant = (() => {
                 if(!info || ![info.amount,info.capacity,info.speed,info.seconds].every(
                     n=>Number.isSafeInteger(n) && n>0)) throw new Error();
                 const question="确认只派西施采集一次？会占用一支队伍，可能消耗行军体力。\n"+
-                    get(field).textContent+"存量 "+info.amount+"，负重 "+info.capacity+
+                    (verified?field:get(field).textContent)+"存量 "+info.amount+"，负重 "+info.capacity+
                     "，速度 "+info.speed+"/分，预计行军 "+info.seconds+" 秒。\n请在 12 秒内确认。";
                 const accept=confirm(question);
                 if(current!==session || document.hidden || root.hidden) throw new Error();
@@ -402,7 +438,9 @@ window.SkylightAssistant = (() => {
         busy=writing?"write":"read";
         if(!writing && state?.conditional) cmd={op:"read",version:state.version};
         if(writing) {
-            notice.textContent=cmd.op==="menu"?"正在核对地图，请勿同时操作…":"正在提交…";
+            notice.textContent=cmd.op==="menu"?"正在核对地图，请勿同时操作…":
+                cmd.op==="harvest_locate"?"正在打开资源详情…":cmd.op==="harvest_verified"?
+                "正在核对地点、守军和库存…":"正在提交…";
             notice.dataset.ok="false";
             get("save").disabled=get("cancel").disabled=true;
             get("fields").inert=true;
@@ -410,6 +448,8 @@ window.SkylightAssistant = (() => {
         try {
             let reply=desktop?await local("/"+pick.value,cmd):await remote(cmd);
             if(cmd.op==="harvest" && !desktop) reply=await prepareHarvest(current,cmd.field,reply);
+            if(cmd.op==="harvest_verified" && !desktop && current===session && site)
+                reply=await prepareHarvest(current,site.level+" 级"+site.kind,reply,true);
             // 每次只接收上一步的短期续步号，不传触点或游戏文本，最多两次后续导航。
             for(let i=0;cmd.op==="menu" && !desktop && !reply.error && reply.menu_next && i<2;i++) {
                 if(current!==session || document.hidden || root.hidden) return;
@@ -422,13 +462,22 @@ window.SkylightAssistant = (() => {
             get("navigation").hidden=desktop || preview || reply.menu_access!==true ||
                 !now || now.rehearsal || now.online || now.failed || !!now.active.length || !!now.requested.length;
             get("once").hidden=get("navigation").hidden || reply.harvest_access!==true;
-            if(!writing && state?.conditional && reply.unchanged===state.version) return;
+            if(!writing && state?.conditional && reply.unchanged===state.version) {
+                if(inspectFirst && reply.menu_access!==true) paint(state);
+                showManual(reply);
+                return;
+            }
             if(!reply.state) throw new Error();
-            if(!state || state.version!==reply.state.version || state.online!==reply.state.online) paint(reply.state);
+            if(!state || state.version!==reply.state.version || state.online!==reply.state.online ||
+                (inspectFirst && get("navigation").hidden)) paint(reply.state);
+            showManual(reply);
             if(reply.error) {
                 notice.textContent="";
                 (modal.open?get("error"):notice).textContent=reply.error;
-            } else if(cmd.op==="harvest") {
+            } else if(cmd.op==="harvest_locate") {
+                if(!reply.harvest_located) throw new Error();
+                queueMicrotask(()=>{ if(current===session && !root.hidden) get("back").click(); });
+            } else if(cmd.op==="harvest" || cmd.op==="harvest_verified") {
                 if(!reply.harvest_sent && !reply.harvest_cancelled) throw new Error();
                 notice.textContent=reply.harvest_sent?"已发送一次，请查看游戏结果。":"取消派出，临时选择仍在游戏中。";
                 queueMicrotask(()=>{ if(current===session && !root.hidden) get("back").click(); });
@@ -490,6 +539,8 @@ window.SkylightAssistant = (() => {
     /** 新实例或新通道开始时抛弃上次状态和定时器。 */
     function start() {
         session++;
+        inspectFirst=false;
+        site=null;
         root.scrollTop=0;
         busy=false;
         queued=null;
