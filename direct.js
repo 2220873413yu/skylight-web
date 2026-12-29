@@ -4,6 +4,7 @@ const video = $("screen"), start = $("connect"), statusLine = $("status");
 const touches = new Map(), enc = new TextEncoder();
 let peer, channel, timer, ticks = 0, lastFrame = 0, lastTime = 0;
 let previousRtp, reading = false;
+let reportedAt=-Infinity;
 let secret = location.hash.slice(1);
 let relay, automatic, routeLabel, paired, busy=false, callback;
 history.replaceState(null, "", location.pathname);
@@ -283,6 +284,7 @@ function finish(text, fallback=false) {
     pc?.close();
     channel=null;
     ticks=lastFrame=lastTime=0;
+    reportedAt=-Infinity;
     previousRtp=null;
     video.dataset.frames="0";
     delete video.dataset.input;
@@ -347,11 +349,15 @@ function display(now) {
         lastTime = now;
     }
     video.dataset.frames = String(++ticks);
+    // 仅在真实呈现新帧时回报。连续滑动时允许前面有少量触控包，给后续触控保留队列空间。
+    // 严重积压时不发旧计数，下一帧重新判断。不能用定时器为冻结画面续期。
+    if(now-reportedAt>=500 && channel?.readyState==="open" && channel.bufferedAmount<128) {
+        channel.send("frames:"+ticks);
+        reportedAt=now;
+    }
     if (now - lastTime >= 1000) {
         const fps = Math.round((ticks-lastFrame)*1000/(now-lastTime));
         quality(peer, fps);
-        // 只经同一条直连数据通道回报合成器回调次数，不上传图像或触点日志。
-        if (channel?.readyState === "open" && !channel.bufferedAmount) channel.send("frames:" + ticks);
         lastFrame = ticks;
         lastTime = now;
     }
@@ -427,6 +433,7 @@ async function connect() {
                 },()=>{
                     managing=false;
                     resuming=true;
+                    reportedAt=-Infinity;
                     lastFrame=ticks;
                     lastTime=performance.now();
                     previousRtp=null;
