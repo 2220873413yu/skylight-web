@@ -10,6 +10,8 @@ let relay, automatic, routeLabel, paired, busy=false, callback;
 history.replaceState(null, "", location.pathname);
 let endpoint = location.origin, connecting = false;
 let managing=false, resuming=false;
+let webMode=false;
+const canvas=$("backup");
 const installed = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
 $("install").hidden = !!installed;
 let updateWorker=null, reloadPending=false, bindingInMemory=false;
@@ -71,6 +73,15 @@ if ("serviceWorker" in navigator) installShell().catch(() => {
 /** 只向当前入口或电脑生成的受限 HTTPS 地址发送配对请求。 */
 function allowed(origin) {
     return origin === location.origin || /^https:\/\/[a-z0-9-]{5,63}\.(?:app\.)?lhr\.life$/.test(origin);
+}
+
+/** 临时网页邀请只允许固定网页读取片段，拒绝跨域脚本或重定向参数。 */
+function webInvite(text) {
+    const match=/^w-([a-z0-9-]{5,63}\.(?:app\.)?lhr\.life)\/([a-f0-9]{64})$/.exec(text);
+    if(!match) return false;
+    endpoint="https://"+match[1];
+    secret="w-"+match[2];
+    return true;
 }
 
 /** 配对与连接期间锁定输入，避免不同邀请的答复发送到错误地址。 */
@@ -152,9 +163,9 @@ async function recover(fallback=false, clicked=false) {
             const data=await crypto.subtle.decrypt({name:"AES-GCM",iv:buf.slice(0,12),additionalData:challenge},
                 paired.key,buf.slice(12));
             secret=new TextDecoder().decode(data);
-            const previousMode=automatic?"a-":relay?"r-":"";
+            const previousMode=webMode?"w-":automatic?"a-":relay?"r-":"";
             setup();
-            const sameMode=previousMode===(automatic?"a-":relay?"r-":"");
+            const sameMode=previousMode===(webMode?"w-":automatic?"a-":relay?"r-":"");
             busy=false;
             if(((fallback && relay) || (clicked && sameMode)) && !document.hidden) await connect();
             return;
@@ -175,18 +186,20 @@ function setup() {
     document.querySelector("footer").textContent="只使用点对点连接 · 直连失败将停止";
     relay=secret.startsWith("r-");
     automatic=secret.startsWith("a-");
-    if(relay || automatic) secret=secret.slice(2);
+    webMode=secret.startsWith("w-");
+    if(relay || automatic || webMode) secret=secret.slice(2);
     routeLabel=relay?"加密中转":"直连";
     start.onclick=connect;
     start.textContent="开始直连";
-    if (!window.isSecureContext || !window.crypto?.subtle || !window.RTCPeerConnection ||
-        !video.requestVideoFrameCallback) {
+    if (!window.isSecureContext || !window.crypto?.subtle ||
+        (!webMode && (!window.RTCPeerConnection || !video.requestVideoFrameCallback))) {
         statusLine.textContent = "当前页面无法使用安全直连，请用 Safari 打开有效的 HTTPS 邀请。";
     } else if (!/^[a-f0-9]{64}$/.test(secret)) {
         statusLine.textContent = "请扫描家里电脑上的天窗测试二维码。";
     } else {
         start.disabled = false;
-        $("assistant-mode").hidden=false;
+        $("assistant-mode").hidden=webMode;
+        if(webMode) $("assistant-first").checked=false;
         statusLine.textContent = "请确认电脑上显示的云手机名称，再连接。邀请两分钟内有效。";
         if (automatic) {
             statusLine.textContent="优先直连。失败后尝试一次加密中转，会产生云端流量费。";
@@ -197,6 +210,11 @@ function setup() {
             document.querySelector("footer").textContent = "限时加密中转 · 截止时间以电脑端为准";
             statusLine.textContent = "仅用于限时测试，连接会产生服务器流量费。请核对电脑上的设备名称。";
             start.textContent = "开始加密中转";
+        }
+        if(webMode) {
+            document.querySelector("footer").textContent="临时连接 · 有效期以电脑显示为准";
+            statusLine.textContent="优先直连，连不上会切到加密备用画面。备用线路可能较慢，支持触控和旋转。";
+            start.textContent="连接云手机";
         }
     }
 }
@@ -254,12 +272,12 @@ function touch(event) {
         while ([...touches.values()].some(p => p.id === id)) id++;
         point = {id, x:0, y:0};
         touches.set(event.pointerId, point);
-        video.setPointerCapture(event.pointerId);
+        event.currentTarget.setPointerCapture(event.pointerId);
     }
     if (!point) return;
     event.preventDefault();
     if (action !== 3) {
-        const rect = video.getBoundingClientRect();
+        const rect = event.currentTarget.getBoundingClientRect();
         if(!rect.width || !rect.height) { cancelTouches(); return; }
         const x=Math.min(1, Math.max(0, (event.clientX-rect.left)/rect.width));
         const y=Math.min(1, Math.max(0, (event.clientY-rect.top)/rect.height));
@@ -277,11 +295,13 @@ function finish(text, fallback=false) {
     window.SkylightAssistant.detach();
     clearTimeout(timer);
     cancelTouches();
-    if (channel?.readyState === "open") {
+    const closing = channel?.shutdown;
+    if (closing) closing();
+    else if (channel?.readyState === "open") {
         try { channel.send("bye"); } catch { /* 断网时由电脑端回收超时连接。 */ }
     }
     if (callback) video.cancelVideoFrameCallback(callback);
-    pc?.close();
+    if(!closing) pc?.close();
     channel=null;
     ticks=lastFrame=lastTime=0;
     reportedAt=-Infinity;
@@ -289,6 +309,9 @@ function finish(text, fallback=false) {
     video.dataset.frames="0";
     delete video.dataset.input;
     video.srcObject = null;
+    video.hidden=false;
+    canvas.hidden=true;
+    canvas.width=canvas.height=0;
     $("live").hidden = true;
     $("home").hidden = false;
     statusLine.textContent = text;
@@ -384,6 +407,137 @@ async function postReply(key,opts,text,pc) {
     if (!(await fetch(endpoint+"/answer", {...opts, method:"POST", body})).ok) throw new Error();
 }
 
+/** 对端使用独立方向加序号作为随机数。单条连接的密钥由双方新鲜挑战共同派生。 */
+function webCounter(label, seq) {
+    if(!Number.isSafeInteger(seq) || seq<0 || seq>=2**32) throw new Error();
+    const iv = new Uint8Array(12);
+    iv.set(enc.encode(label));
+    new DataView(iv.buffer).setUint32(8,seq);
+    return iv;
+}
+
+/** 验证加密邀请中的独立备用密钥。握手拒绝把密钥放入请求路径或报头。 */
+async function proveAccess(ws, hex, challenge) {
+    if(challenge.byteLength!==16) throw new Error();
+    const salt=new Uint8Array(32);
+    salt.set(new Uint8Array(challenge));
+    crypto.getRandomValues(salt.subarray(16));
+    const raw=Uint8Array.from(hex.match(/../g), b=>parseInt(b,16));
+    const seed=await crypto.subtle.importKey("raw",raw,"HKDF",false,["deriveKey"]);
+    raw.fill(0);
+    const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt,info:enc.encode("skylight-web-v1")},
+        seed,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+    const proof=await crypto.subtle.encrypt({name:"AES-GCM",iv:webCounter("hand",0)},key,enc.encode("start"));
+    const data=new Uint8Array(16+proof.byteLength);
+    data.set(salt.subarray(16));
+    data.set(new Uint8Array(proof),16);
+    if(peer===ws) ws.send(data);
+    return key;
+}
+
+/** 备用连接仅能发送已绘制帧的确认和本页的六字节触点。异步加密严格按序发送。 */
+function webControls(ws,key,failed) {
+    let outgoing=Promise.resolve(), waiting=0, seq=0;
+    /** 即使网关丢失 WebSocket 关闭通知，电脑也能按已认证的结束消息释放观看者。 */
+    function shutdown(){
+        const deadline=setTimeout(()=>ws.close(),600);
+        outgoing.then(async()=>{
+            if(ws.readyState!==WebSocket.OPEN) return;
+            const sealed=await crypto.subtle.encrypt({name:"AES-GCM",iv:webCounter("ctrl",++seq)},key,enc.encode("bye"));
+            if(ws.readyState===WebSocket.OPEN) ws.send(sealed);
+        }).catch(()=>{}).finally(()=>{
+            clearTimeout(deadline);
+            ws.close();
+        });
+    }
+    return {
+        get readyState(){return ws.readyState===WebSocket.OPEN?"open":"closed";},
+        get bufferedAmount(){return ws.bufferedAmount+waiting*6;},
+        close:failed,
+        shutdown,
+        send(message) {
+            if(message==="bye") return;
+            if(waiting>=32) return failed();
+            const bytes=new Uint8Array(message ? 10 : 4);
+            new DataView(bytes.buffer).setUint32(0,ticks);
+            if(message) bytes.set(new Uint8Array(message),4);
+            waiting++;
+            outgoing=outgoing.then(async()=>{
+                if(peer!==ws) return;
+                const sealed=await crypto.subtle.encrypt({name:"AES-GCM",iv:webCounter("ctrl",++seq)},key,bytes);
+                waiting--;
+                if(ws.readyState===WebSocket.OPEN) ws.send(sealed);
+            }).catch(failed);
+        }
+    };
+}
+
+/** 收到并验证一整帧才替换旧图。绘制后才回报，后台或断线时不再接收触控。 */
+async function drawBackup(ws,key,packet) {
+    const raw=await crypto.subtle.decrypt({name:"AES-GCM",iv:webCounter("view",ticks+1)},key,packet);
+    const bitmap=await createImageBitmap(new Blob([raw],{type:"image/jpeg"}));
+    try {
+        if(peer!==ws || document.hidden) return;
+        if(canvas.width!==bitmap.width || canvas.height!==bitmap.height){
+            canvas.width=bitmap.width;
+            canvas.height=bitmap.height;
+        }
+        canvas.getContext("2d",{alpha:false}).drawImage(bitmap,0,0);
+    } finally {bitmap.close();}
+    if(!ticks) {
+        $("home").hidden=true;
+        $("live").hidden=false;
+        video.hidden=true;
+        canvas.hidden=false;
+        lastTime=performance.now();
+        $("stats").textContent="加密备用";
+    }
+    ticks++;
+    channel.send(null);
+    const now=performance.now();
+    if(now-lastTime>=1000) {
+        $("stats").textContent="加密备用 · "+Math.round((ticks-lastFrame)*1000/(now-lastTime))+" FPS";
+        lastFrame=ticks;
+        lastTime=now;
+    }
+    clearTimeout(timer);
+    timer=setTimeout(()=>{if(peer===ws) finish("备用画面已中断，请重新连接。");},8000);
+}
+
+/** 仅带本轮明示授权的邀请在直连未出图时切换。旧的 WebRTC 回调不得影响备用连接。 */
+function startBackup(hex) {
+    if(document.hidden || !webMode || ticks) return;
+    const previous=peer;
+    const ws=peer=new WebSocket(endpoint.replace(/^https:/,"wss:")+"/backup");
+    ws.binaryType="arraybuffer";
+    previous?.close();
+    clearTimeout(timer);
+    if(callback) video.cancelVideoFrameCallback(callback);
+    callback=null;
+    video.srcObject=null;
+    channel=null;
+    $("stats").textContent=statusLine.textContent="直连未出图，正在连接加密备用画面…";
+    let key, incoming=Promise.resolve(), queued=0;
+    /** 只结束当前连接，允许用户用已保存的配对立即重试。 */
+    function failed(){
+        if(peer===ws) finish(ticks?"备用连接已中断，请重新连接。":"备用线路未接通，请点重新连接。");
+    }
+    ws.onerror=ws.onclose=failed;
+    timer=setTimeout(failed,14000);
+    ws.onmessage=event=>{
+        if(peer!==ws) return;
+        if(++queued>4 || !(event.data instanceof ArrayBuffer) || event.data.byteLength>524288) return failed();
+        incoming=incoming.then(async()=>{
+            if(peer!==ws) return;
+            if(!key) {
+                key=await proveAccess(ws,hex,event.data);
+                if(peer===ws) channel=webControls(ws,key,failed);
+            } else await drawBackup(ws,key,event.data);
+            queued--;
+        }).catch(failed);
+    };
+}
+
 /** 通过一次性加密邀请建立 H.264 和触控连接。只选助手时，电脑未授权则不发起视频连接。 */
 async function connect() {
     if (connecting || !navigator.onLine || !allowed(endpoint)) return;
@@ -405,7 +559,9 @@ async function connect() {
         const offer = new Uint8Array(await res.arrayBuffer());
         const dec = await crypto.subtle.decrypt({name:"AES-GCM", iv:offer.slice(0,12),
             additionalData:enc.encode("skylight-offer-v1")}, key, offer.slice(12));
-        const {sdp,stun,turn,binding,assistant} = JSON.parse(new TextDecoder().decode(dec));
+        const {sdp,stun,turn,binding,assistant,webBackup} = JSON.parse(new TextDecoder().decode(dec));
+        if (webMode!==Boolean(webBackup) || (webMode && (assistant || turn || !/^[a-f0-9]{64}$/.test(webBackup))))
+            throw new Error();
         if (document.hidden) throw new Error();
         if (!candidateMode(sdp) || Boolean(turn) !== relay ||
             (stun && !/^stun:[a-zA-Z0-9.-]+:\d{1,5}$/.test(stun))) throw new Error();
@@ -419,6 +575,11 @@ async function connect() {
             return;
         }
         if (document.hidden) throw new Error();
+        if(webMode && (!window.RTCPeerConnection || !video.requestVideoFrameCallback)){
+            await postReply(key,opts,"web-only-v1",peer);
+            if(!document.hidden) startBackup(webBackup);
+            return;
+        }
         const pc = peer = new RTCPeerConnection({iceServers:relay ? [turn] : stun ? [{urls:stun}] : [],
             iceTransportPolicy:relay ? "relay" : "all", bundlePolicy:"max-bundle"});
         timer = setTimeout(() => finish(routeLabel + "超时，请检查当前网络。",pc.connectionState!=="connected"), 26000);
@@ -450,10 +611,16 @@ async function connect() {
                 if (peer === pc && typeof event.data === "string" && /^input:[1-9][0-9]{0,8}$/.test(event.data))
                     video.dataset.input = event.data.slice(6);
             };
-            channel.onclose = () => { if (peer===pc) finish("操作通道已关闭，请重新扫码。"); };
+            channel.onclose = () => {
+                if(peer!==pc) return;
+                if(webMode && !ticks) startBackup(webBackup);
+                else finish("操作通道已关闭，请重新扫码。");
+            };
         };
         pc.onconnectionstatechange = () => {
             if (peer !== pc) return;
+            if(webMode && !ticks && ["failed","disconnected","closed"].includes(pc.connectionState))
+                return startBackup(webBackup);
             if (pc.connectionState === "connected" && !ticks)
                 $("stats").textContent = routeLabel + "已连接，等待首帧…";
             if (peer && ["failed","disconnected","closed"].includes(pc.connectionState))
@@ -477,15 +644,21 @@ async function connect() {
         await collect(pc);
         if (peer !== pc || !candidateMode(pc.localDescription.sdp)) throw new Error();
         await postReply(key,opts,pc.localDescription.sdp,pc);
+        if (peer===pc && webMode && !ticks) {
+            clearTimeout(timer);
+            timer=setTimeout(()=>{if(peer===pc && !ticks) startBackup(webBackup);},5500);
+        }
         if (peer === pc && !ticks && pc.connectionState !== "connected")
             $("stats").textContent = "正在建立" + routeLabel + "…";
     } catch {
         finish("无法使用此邀请，请检查网络并重新扫码。");
     } finally { connecting=false; lock(busy); applyUpdate(); }
 }
-for (const type of ["pointerdown","pointerup","pointermove","pointercancel","lostpointercapture"])
-    video.addEventListener(type, touch);
-video.addEventListener("contextmenu", e=>e.preventDefault());
+for(const surface of [video,canvas]){
+    for (const type of ["pointerdown","pointerup","pointermove","pointercancel","lostpointercapture"])
+        surface.addEventListener(type, touch);
+    surface.addEventListener("contextmenu", e=>e.preventDefault());
+}
 start.onclick = () => recover();
 $("stop").onclick = () => finish("已断开。");
 window.addEventListener("pagehide", () => finish("页面已离开。"));
@@ -507,6 +680,13 @@ $("copy").onclick=async()=>{
 $("read").onclick=()=>{
     const text=$("link").value.trim();
     $("link").value="";
+    const prefix=location.origin+location.pathname+"#";
+    if(text.startsWith(prefix) && webInvite(text.slice(prefix.length))){
+        paired=null;
+        $("pair").open=false;
+        setup();
+        return;
+    }
     const match=/^(https?:\/\/[^/?#]+)\/#((?:[ar]-)?[a-f0-9]{64})$/.exec(text);
     if (!match || !allowed(match[1])) {
         statusLine.textContent="邀请格式不正确，请复制电脑二维码中的完整链接。";
@@ -530,4 +710,7 @@ $("forget").onclick=async()=>{
         lock(false);
     }
 };
-if(secret) setup(); else recover();
+if(secret) {
+    webInvite(secret);
+    setup();
+} else recover();
