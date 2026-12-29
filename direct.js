@@ -119,13 +119,13 @@ function storage(value) {
 }
 
 /** 绑定只在当前电脑入口存活期间有效，禁止导出浏览器端密钥。 */
-async function remember(hex) {
+async function remember(hex, hasAssistant) {
     const raw=Uint8Array.from(hex.match(/../g),b=>parseInt(b,16));
     const key=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["decrypt"]);
     const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",raw)),
         b=>b.toString(16).padStart(2,"0")).join("");
     raw.fill(0);
-    paired={key,id,endpoint};
+    paired={key,id,endpoint,hasAssistant};
     $("forget").hidden=false;
     bindingInMemory=true;
     await storage(paired).then(()=>{ bindingInMemory=false; }).catch(()=>{});
@@ -198,8 +198,10 @@ function setup() {
         statusLine.textContent = "请扫描家里电脑上的天窗测试二维码。";
     } else {
         start.disabled = false;
-        $("assistant-mode").hidden=webMode;
-        if(webMode) $("assistant-first").checked=false;
+        // 只使用已解密的本次邀请确认权限。新粘贴的邀请不沿用上一个设备的限制。
+        const videoOnly=webMode || paired?.hasAssistant===false;
+        $("assistant-mode").hidden=videoOnly;
+        if(videoOnly) $("assistant-first").checked=false;
         statusLine.textContent = "请确认电脑上显示的云手机名称，再连接。邀请两分钟内有效。";
         if (automatic) {
             statusLine.textContent="优先直连。失败后尝试一次加密中转，会产生云端流量费。";
@@ -555,6 +557,15 @@ async function connect() {
         const headers = {Authorization:"Bearer " + Array.from(token, x=>x.toString(16).padStart(2,"0")).join("")};
         const opts = {headers, redirect:"error", credentials:"omit", cache:"no-store"};
         const res = await fetch(endpoint+"/offer", opts);
+        if(res.status===403 || res.status===410) {
+            finish("电脑没有接受这张邀请。若二维码已刷新，请复制当前链接，在「使用新的配对邀请」中重新粘贴。");
+            if(!paired) {
+                start.disabled=false;
+                start.textContent="输入新邀请";
+                start.onclick=()=>{ $("pair").open=true; $("link").focus(); };
+            }
+            return;
+        }
         if (!res.ok) throw new Error();
         const offer = new Uint8Array(await res.arrayBuffer());
         const dec = await crypto.subtle.decrypt({name:"AES-GCM", iv:offer.slice(0,12),
@@ -567,11 +578,16 @@ async function connect() {
             (stun && !/^stun:[a-zA-Z0-9.-]+:\d{1,5}$/.test(stun))) throw new Error();
         if (relay && (stun || !/^turn:[0-9.]+:9443\?transport=udp$/.test(turn.urls) ||
             turn.username !== "skylight" || !/^[a-f0-9]{64}$/.test(turn.credential))) throw new Error();
-        if (binding) await remember(binding);
+        if (binding) await remember(binding,assistant===true);
         const panelFirst=$("assistant-first").checked;
         if(panelFirst && assistant!==true) {
             await postReply(key,opts,"decline-assistant-v1",peer);
-            finish("本次邀请没有助手权限。取消勾选后可重新连接画面，或请电脑端开启助手权限。");
+            // 先释放这次助手请求。仅在用户再次点按钮后才建立视频和触控。
+            $("assistant-first").checked=false;
+            $("assistant-mode").hidden=true;
+            finish(paired?"本次邀请没有助手权限。可单独连接云手机画面，无需再扫码。":
+                "本次邀请没有助手权限。请用电脑的新邀请连接画面。");
+            if(paired) start.textContent=relay || automatic ? "只连接画面（允许中转）" : "只连接画面";
             return;
         }
         if (document.hidden) throw new Error();
